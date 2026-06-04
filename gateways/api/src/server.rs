@@ -1,31 +1,36 @@
 use actix_web::middleware::ErrorHandlers;
 use actix_web::{web, App, HttpResponse, HttpServer, Responder};
+use application::handlers::connect::ConnectCommandHandler;
+use infrastructure::session::RedisSession;
 use prometheus_client::{encoding::text::encode, registry::Registry};
 use serde_json::json;
+use std::net::TcpListener;
 use std::sync::Mutex;
-use std::{net::TcpListener, time::Duration};
 use tracing::log;
 
 use crate::middlewares::error_header::add_error_header;
-use crate::middlewares::timeout::Timeout;
 use crate::middlewares::{metrics::Metrics, tracing::Tracing};
-use crate::routes::message_ws;
+use crate::routes;
 
 async fn healthcheck() -> impl Responder {
     HttpResponse::Ok().json(json!({}))
 }
 
-async fn metrics_handler(state: web::Data<Mutex<AppState>>) -> impl Responder {
-    let state = state.lock().unwrap();
+async fn metrics_handler(metrics_state: web::Data<Mutex<Registry>>) -> impl Responder {
+    let registry = metrics_state.lock().unwrap();
     let mut body = String::new();
-    encode(&mut body, &state.registry).unwrap();
+    encode(&mut body, &registry).unwrap();
     HttpResponse::Ok()
         .content_type("application/openmetrics-text; version=1.0.0; charset=utf-8")
         .body(body)
 }
 
 pub struct AppState {
-    pub registry: Registry,
+    pub registry: Mutex<Registry>,
+}
+
+pub struct Handlers {
+    pub connect_command_handler: ConnectCommandHandler,
 }
 
 pub struct Settings {
@@ -63,22 +68,26 @@ impl Server {
 
         let mut registry = settings.metrics.registry;
         let metrics_middleware = Metrics::new(&mut registry);
-        let timeout_middleware =
-            Timeout::new(Duration::from_secs(settings.app.request_timeout_sec));
 
-        let state = AppState { registry };
-        let state = web::Data::new(Mutex::new(state));
+        let metrics_state = web::Data::new(Mutex::new(registry));
+
+        let redis_conn_string = String::new();
+        let redis_session = RedisSession::new(redis_conn_string)?;
+        let handlers = Handlers {
+            connect_command_handler: ConnectCommandHandler::new(Box::new(redis_session)),
+        };
+        let handlers = web::Data::new(handlers);
 
         let server = HttpServer::new(move || {
             App::new()
+                .app_data(handlers.clone())
                 .wrap(Tracing::middleware())
                 .wrap(metrics_middleware.clone())
                 .wrap(ErrorHandlers::new().default_handler(add_error_header))
                 .service(
                     web::scope("/v1")
-                        .wrap(timeout_middleware.clone())
                         .route("/healthcheck", web::get().to(healthcheck))
-                        .route("/ws", web::get().to(message_ws)),
+                        .route("/ws", web::get().to(routes::ws)),
                 )
         })
         .listen(listener)
@@ -93,7 +102,7 @@ impl Server {
 
         let metrics_server = HttpServer::new(move || {
             App::new()
-                .app_data(state.clone())
+                .app_data(metrics_state.clone())
                 .route("/metrics", web::get().to(metrics_handler))
         })
         .listen(metrics_listener)

@@ -17,8 +17,9 @@ serde_json = "1"
 serde-aux = "4.5"
 actix-ws = "0.3"
 futures-util = "0.3"
+dashmap = "6.1.0"
 
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
 eyre = { workspace = true }
 tracing = { workspace = true, features = ["log"] }
 prometheus-client = { workspace = true }
